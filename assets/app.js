@@ -265,10 +265,10 @@ async function route() {
     if (seg[0] === 'c' && seg[2] === 's' && seg[3]) return await viewSubsection(seg[1], seg[3]);
     if (seg[0] === 'exam' && seg[1]) {
       const only = P.get('only') === 'wrong';
-      return await viewExam(seg[1], P.get('mode') || (only ? 'practice' : 'exam'), only);
+      return await viewExam(seg[1], P.get('mode') || (only ? 'exam' : 'revision'), only);
     }
     if (seg[0] === 'mix' && seg[1]) return await viewExam('mix', P.get('mode') || 'exam', false, { paper: buildMix(seg[1], seg[2] || null, +P.get('n') || 20) });
-    if (seg[0] === 'retake') return await viewExam('retake', P.get('mode') || 'practice', true);
+    if (seg[0] === 'retake') return await viewExam('retake', P.get('mode') || 'exam', true);
     if (seg[0] === 'wrong') return await viewWrong();
     if (seg[0] === 'history') return await viewHistory();
     viewHome();
@@ -292,8 +292,8 @@ function viewShare(id) {
       ${n ? `<p class="hstat">${bn(n)} বার দিয়েছেন · সর্বোচ্চ ${best > -Infinity ? fmt(best) : '–'}</p>` : ''}
     </div>
     <div class="btns" style="justify-content:center;gap:12px;margin:18px 0">
-      <a class="btn" href="#/exam/${id}">🧪 পরীক্ষা দিন</a>
-      <a class="btn ghost" href="#/exam/${id}?mode=practice">📖 প্র্যাকটিস করুন</a>
+      <a class="btn" href="#/exam/${id}">📖 রিভিশন (উত্তরসহ)</a>
+      <a class="btn ghost" href="#/exam/${id}?mode=exam">⚡ পরীক্ষা দিন</a>
       ${w ? `<a class="btn warn" href="#/exam/${id}?only=wrong">❌ ভুলগুলো আবার (${bn(w)})</a>` : ''}
     </div>
     <label class="chk" style="justify-content:center"><input type="checkbox" id="shufChk" ${prefs().shuffle ? 'checked' : ''}> 🔀 প্রশ্ন ও অপশন এলোমেলো (শাফল) করে দিন</label>`;
@@ -320,8 +320,8 @@ function setCard(c, s, st) {
         ${w ? `<span class="badge bad">❌ ${bn(w)} ভুল</span>` : ''}
       </div>
       <div class="btns">
-        <a class="btn sm" href="#/exam/${st.id}">পরীক্ষা দিন</a>
-        <a class="btn ghost sm" href="#/exam/${st.id}?mode=practice">প্র্যাকটিস</a>
+        <a class="btn sm" href="#/exam/${st.id}">📖 রিভিশন</a>
+        <a class="btn ghost sm" href="#/exam/${st.id}?mode=exam">⚡ পরীক্ষা</a>
         ${w ? `<a class="btn warn sm" href="#/exam/${st.id}?only=wrong">ভুলগুলো আবার</a>` : ''}
         <button class="btn ghost sm" data-share="${st.id}" title="শুধু এই পরীক্ষার লিংক কপি করুন">🔗 লিংক</button>
       </div>
@@ -522,237 +522,196 @@ async function buildMix(cid, sid, n) {
   };
 }
 
-/* ---------- exam ---------- */
+/* ---------- exam: রিভিশন মোড + পরীক্ষা মোড (এক পাতায় দুই মোড) ---------- */
+const BRAND = () => (window.PB && PB.site && PB.site.brand) || "REZA'S JOB CARE";
+const OPT = ['a', 'b', 'c', 'd', 'e'];            // অপশনের লেবেল: a) b) c) d)
 async function viewExam(setId, mode, onlyWrong, opts = {}) {
   const paper = await (opts.paper || buildPaper(setId, onlyWrong));
   const Q = paper.qs, total = Q.length, neg = paper.neg, full = total;
-  const isExam = mode === 'exam';
-  const P = prefs();
-  const ans = {}, flagged = new Set();
-  let finished = false, left = paper.duration, cur = 0, view = P.viewMode;
-  document.documentElement.style.setProperty('--fs', P.fs + 'px');
+  const durSec = paper.duration || 0;
+  let cur = mode === 'exam' ? 'exam' : 'revision';
+  let examBuilt = false, finished = false, left = durSec;
+  const ans = {};
+  const $ = id => document.getElementById(id);
 
   $app.innerHTML = `
     ${SHARE ? '' : crumbs([{ t: 'হোম', h: '#/' }, ...paper.trail])}
-    <div class="exam-head">
-      <h1>${esc(paper.title)}</h1>
-      <div class="exam-meta"><span>${isExam ? '🧪 পরীক্ষা মোড' : '📖 প্র্যাকটিস মোড'}</span><span>পূর্ণমান: ${bn(full)}</span><span>প্রশ্ন: ${bn(total)}</span><span>নেগেটিভ: ${fmt(neg)}</span></div>
+    <div class="xm-container">
+      <div class="xm-mode-nav">
+        <button id="xmBtnRev" class="xm-mode-btn" type="button">📖 রিভিশন মোড (উত্তরসহ)</button>
+        <button id="xmBtnExam" class="xm-mode-btn" type="button">⚡ পরীক্ষা মোড (মক টেস্ট)</button>
+      </div>
+      <div class="xm-header">
+        <h1>${esc(BRAND())}</h1>
+        <div class="xm-meta">
+          <span>${esc(paper.title)}</span><span>|</span>
+          <span>পূর্ণমান: ${bn(full)}</span>
+          ${durSec ? `<span>|</span><span>সময়: ${bn(Math.round(durSec / 60))} মিনিট</span>` : ''}
+          <span id="xmNeg">| নেগেটিভ মার্কিং: ${fmt(neg)}</span>
+        </div>
+      </div>
+      <div id="xmProg" class="xm-progress"><div id="xmBar"></div></div>
+      <div class="xm-body">
+        <div id="xmRev"></div>
+        <div id="xmExam" class="xm-hide">
+          <div id="xmQs"></div>
+          <div class="xm-palette">
+            <div class="xm-ptitle">প্রশ্ন গ্রিড (১ - ${bn(total)})</div>
+            <div id="xmGrid" class="xm-pgrid"></div>
+          </div>
+          <div class="xm-submit"><button type="button" class="xm-btn-submit" id="xmSubmit">পরীক্ষা সাবমিট করুন</button></div>
+        </div>
+      </div>
     </div>
-    <div class="sticky">
-      <span>উত্তর: <b id="cnt">${bn(0)}</b>/${bn(total)}</span>
-      ${isExam && paper.duration ? `<span class="timer" id="tm">⏱ ${mmss(left)}</span>` : ''}
-      <span class="tools">
-        <button class="ib" id="fsM" title="ছোট">A−</button><button class="ib" id="fsP" title="বড়">A+</button>
-        <button class="ib" id="vw" title="ভিউ বদল"></button>
-        <button class="btn sm" id="subTop">সাবমিট</button>
-      </span>
-    </div>
-    <div class="pbar"><div id="pb"></div></div>
-    <div class="qbody">
-      <div id="qs" class="qs">
-        ${Q.map((q, i) => `
-          <div class="q" id="q${i}">
-            <button class="flag" data-f="${i}" title="পরে দেখব">🚩</button>
-            <div class="q-title">${bn(i + 1)}. ${esc(q.q)}</div>
-            <div class="opts">
-              ${q.o.map((o, k) => `
-                <label class="opt" id="o${i}_${k}">
-                  <input type="radio" name="q${i}" value="${k}">
-                  <span class="lb">${LABELS[k]}</span><span>${esc(o)}</span>
-                </label>`).join('')}
-            </div>
-            ${isExam ? `<button class="clr" data-c="${i}" hidden>উত্তর মুছুন</button>` : ''}
-            <div class="expl" id="e${i}" hidden></div>
-          </div>`).join('')}
-      </div>
-      <div class="nav" id="nav">
-        <button class="btn ghost" id="prev">← আগের</button>
-        <span class="muted small" id="pos"></span>
-        <button class="btn" id="next">পরের →</button>
-      </div>
-      <div class="palette"><h4>প্রশ্ন গ্রিড <span class="muted small">(কিবোর্ড: ১–৪ বা a–d উত্তর, ← → নেভিগেশন)</span></h4>
-        <div class="pgrid">${Q.map((_, i) => `<button class="pb" id="p${i}" data-g="${i}">${bn(i + 1)}</button>`).join('')}</div>
-      </div>
-      <div class="submit"><button class="btn" id="subBtn">${isExam ? 'পরীক্ষা সাবমিট করুন' : 'শেষ করে ফলাফল দেখুন'}</button></div>
-    </div>`;
+    <div id="xmTimer" class="xm-timer xm-hide"></div>
+    <div id="xmModal" class="xm-overlay"><div class="xm-modal" id="xmModalBox"></div></div>`;
 
-  const $ = id => document.getElementById(id);
-  const qs = $('qs');
+  /* ---- রিভিশন ---- */
+  $('xmRev').innerHTML = Q.map((q, i) => `
+    <div class="xm-card xm-rev">
+      <div class="xm-qt">${bn(i + 1)}. ${esc(q.q)}</div>
+      <ul class="xm-opts">
+        ${q.o.map((o, k) => `<li><label class="${k === q.a ? 'xm-ok' : ''}">${OPT[k]}) ${esc(o)}</label></li>`).join('')}
+      </ul>
+      <div class="xm-ansbox">✓ সঠিক উত্তর: ${OPT[q.a]}) ${esc(q.o[q.a])}</div>
+      ${q.e ? `<div class="xm-expl">💡 ${esc(q.e)}</div>` : ''}
+    </div>`).join('');
 
-  /* view helpers */
-  function applyView() {
-    qs.classList.toggle('focus', view === 'focus' && !finished);
-    $('nav').hidden = !(view === 'focus' && !finished);
-    $('vw').textContent = view === 'focus' ? '☰ সব একসাথে' : '▭ একটা একটা';
-    Q.forEach((_, i) => $('q' + i).classList.toggle('cur', i === cur));
-    $('pos').textContent = `${bn(cur + 1)} / ${bn(total)}`;
-    $('prev').disabled = cur === 0;
-    $('next').disabled = cur === total - 1;
-    document.querySelectorAll('.pb').forEach((b, i) => b.classList.toggle('now', view === 'focus' && !finished && i === cur));
-  }
-  function go(i) {
-    cur = Math.max(0, Math.min(total - 1, i));
-    applyView();
-    if (view === 'focus' && !finished) window.scrollTo({ top: qs.getBoundingClientRect().top + scrollY - 120, behavior: 'smooth' });
-    else $('q' + cur).scrollIntoView({ behavior: 'smooth', block: 'center' });
-  }
-  function upd() {
-    const n = Object.keys(ans).length;
-    $('cnt').textContent = bn(n);
-    $('pb').style.width = (n / total * 100) + '%';
-  }
-  function showExpl(i) {
-    if (!Q[i].e) return;
-    const el = $('e' + i); el.hidden = false; el.textContent = '💡 ' + Q[i].e;
+  /* ---- পরীক্ষা (প্রথমবার ঢুকলে বানানো হয়) ---- */
+  function buildExam() {
+    examBuilt = true;
+    $('xmQs').innerHTML = Q.map((q, i) => `
+      <div class="xm-card" id="xc${i}">
+        <div class="xm-qt">${bn(i + 1)}. ${esc(q.q)}</div>
+        <ul class="xm-opts">
+          ${q.o.map((o, k) => `<li><label id="xl${i}_${k}"><input type="radio" name="xq${i}" value="${k}">${OPT[k]}) ${esc(o)}</label></li>`).join('')}
+        </ul>
+        <div class="xm-expl xm-hide" id="xe${i}"></div>
+      </div>`).join('');
+    $('xmGrid').innerHTML = Q.map((_, i) => `<button type="button" class="xm-pbtn" id="xp${i}" data-g="${i}">${bn(i + 1)}</button>`).join('');
+    document.querySelectorAll('[data-g]').forEach(b => b.onclick = () => {
+      const el = $('xc' + b.dataset.g); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+    if (durSec) startTimer();
   }
 
-  /* answering */
-  function choose(i, k) {
-    if (finished) return;
-    if (!isExam && ans[i] !== undefined) return;
+  function answer(i, k) {
+    if (finished || ans[i] !== undefined) return;
     ans[i] = k;
-    const p = $('p' + i);
-    document.querySelectorAll(`#q${i} .opt`).forEach(l => l.classList.remove('sel'));
-    $(`o${i}_${k}`).classList.add('sel');
-    $(`o${i}_${k}`).querySelector('input').checked = true;
-    p.classList.add('ans');
-    if (isExam) { const c = document.querySelector(`[data-c="${i}"]`); if (c) c.hidden = false; }
-    if (!isExam) {                               // সাথে সাথে ফিডব্যাক
-      const c = Q[i].a;
-      document.querySelectorAll(`input[name=q${i}]`).forEach(r => r.disabled = true);
-      document.querySelectorAll(`#q${i} .opt`).forEach(l => l.classList.add('locked'));
-      $(`o${i}_${c}`).classList.add('ok');
-      p.classList.remove('ans');
-      if (k === c) p.classList.add('ok');
-      else { $(`o${i}_${k}`).classList.add('bad', 'flash'); p.classList.add('bad'); }
-      showExpl(i);
-      if (view === 'focus' && i < total - 1) $('next').classList.add('pulse');
+    const c = Q[i].a, lab = $(`xl${i}_${k}`), cor = $(`xl${i}_${c}`), pb = $('xp' + i);
+    document.querySelectorAll(`input[name="xq${i}"]`).forEach(r => r.disabled = true);
+    if (k === c) { lab.classList.add('xm-ok'); pb.classList.add('xm-p-ok'); }
+    else {
+      lab.classList.add('xm-bad'); pb.classList.add('xm-p-bad');
+      setTimeout(() => { lab.classList.remove('xm-bad'); pb.classList.remove('xm-p-bad'); pb.classList.add('xm-p-wrong'); }, 500);
+      cor.classList.add('xm-ok');
     }
-    upd();
+    if (Q[i].e) { const e = $('xe' + i); e.textContent = '💡 ' + Q[i].e; e.classList.remove('xm-hide'); }
+    $('xmBar').style.width = (Object.keys(ans).length / total * 100) + '%';
   }
-  const onChange = e => {
-    if (!e.target.matches('input[type=radio]')) return;
-    choose(+e.target.name.slice(1), +e.target.value);
-  };
+  const onChange = e => { if (e.target.matches('input[type=radio][name^="xq"]')) answer(+e.target.name.slice(2), +e.target.value); };
   $app.addEventListener('change', onChange);
+  window.__cleanup = () => $app.removeEventListener('change', onChange);
 
-  const onKey = e => {
-    if (e.ctrlKey || e.metaKey || e.altKey || /INPUT|TEXTAREA/.test(e.target.tagName) && e.target.type !== 'radio') return;
-    if (!$('modal').hidden) return;
-    const k = e.key.toLowerCase();
-    if (e.key === 'ArrowRight' || k === 'n') { go(cur + 1); e.preventDefault(); }
-    else if (e.key === 'ArrowLeft' || k === 'p') { go(cur - 1); e.preventDefault(); }
-    else if (!finished && view === 'focus') {
-      const idx = '1234'.indexOf(k) >= 0 ? '1234'.indexOf(k) : 'abcd'.indexOf(k);
-      if (k.length === 1 && idx >= 0) { choose(cur, idx); e.preventDefault(); }
-      else if (e.key === 'Enter' && !isExam && ans[cur] !== undefined) go(cur + 1);
-    }
-  };
-  document.addEventListener('keydown', onKey);
-  window.__cleanup = () => {
-    $app.removeEventListener('change', onChange);
-    document.removeEventListener('keydown', onKey);
-  };
-
-  /* buttons */
-  $('prev').onclick = () => { $('next').classList.remove('pulse'); go(cur - 1); };
-  $('next').onclick = () => { $('next').classList.remove('pulse'); go(cur + 1); };
-  $('vw').onclick = () => { view = view === 'focus' ? 'list' : 'focus'; setPref('viewMode', view); applyView(); go(cur); };
-  $('fsP').onclick = () => { const n = Math.min(24, prefs().fs + 2); setPref('fs', n); document.documentElement.style.setProperty('--fs', n + 'px'); };
-  $('fsM').onclick = () => { const n = Math.max(13, prefs().fs - 2); setPref('fs', n); document.documentElement.style.setProperty('--fs', n + 'px'); };
-  document.querySelectorAll('[data-g]').forEach(b => b.onclick = () => go(+b.dataset.g));
-  document.querySelectorAll('[data-f]').forEach(b => b.onclick = () => {
-    const i = +b.dataset.f;
-    flagged.has(i) ? flagged.delete(i) : flagged.add(i);
-    b.classList.toggle('on', flagged.has(i));
-    $('p' + i).classList.toggle('mark', flagged.has(i));
-  });
-  document.querySelectorAll('[data-c]').forEach(b => b.onclick = () => {
-    const i = +b.dataset.c; delete ans[i];
-    document.querySelectorAll(`input[name=q${i}]`).forEach(r => r.checked = false);
-    document.querySelectorAll(`#q${i} .opt`).forEach(l => l.classList.remove('sel'));
-    $('p' + i).classList.remove('ans'); b.hidden = true; upd();
-  });
-  const submit = auto => {
-    if (finished) return;
-    const un = total - Object.keys(ans).length;
-    if (!auto && un && !confirm(`${bn(un)} টি প্রশ্নের উত্তর দেওয়া হয়নি। সাবমিট করবেন?`)) return;
-    finish();
-  };
-  $('subBtn').onclick = $('subTop').onclick = () => submit(false);
-
-  if (isExam && paper.duration) {
+  /* ---- টাইমার ---- */
+  function startTimer() {
+    const t = $('xmTimer'); t.classList.remove('xm-hide');
+    const draw = () => { t.textContent = '⏱ ' + mmss(Math.max(left, 0)); t.classList.toggle('low', left <= 60); };
+    draw();
     timerId = setInterval(() => {
-      left--;
-      const t = $('tm'); if (!t) return clearInterval(timerId);
-      t.textContent = '⏱ ' + mmss(Math.max(left, 0));
-      t.classList.toggle('low', left <= 60);
-      if (left <= 0) { clearInterval(timerId); alert('সময় শেষ! পরীক্ষা জমা হচ্ছে।'); submit(true); }
+      left--; draw();
+      if (left <= 0) { clearInterval(timerId); alert('সময় শেষ! পরীক্ষা জমা হচ্ছে।'); finish(); }
     }, 1000);
   }
 
-  /* finish + ভুলের খাতা আপডেট */
+  /* ---- মোড বদল ---- */
+  function switchMode(m) {
+    cur = m;
+    const ex = m === 'exam';
+    $('xmBtnRev').classList.toggle('active', !ex);
+    $('xmBtnExam').classList.toggle('active', ex);
+    $('xmRev').classList.toggle('xm-hide', ex);
+    $('xmExam').classList.toggle('xm-hide', !ex);
+    $('xmProg').classList.toggle('xm-hide', !ex);
+    $('xmNeg').classList.toggle('xm-hide', !ex);
+    if (ex && !examBuilt) buildExam();
+    const t = $('xmTimer'); if (t) t.classList.toggle('xm-hide', !(ex && durSec && examBuilt && !finished));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+  $('xmBtnRev').onclick = () => switchMode('revision');
+  $('xmBtnExam').onclick = () => switchMode('exam');
+
+  /* ---- সাবমিট + ফলাফল ---- */
+  $('xmSubmit').onclick = () => {
+    if (finished) { showResult(); return; }
+    const un = total - Object.keys(ans).length;
+    if (un && !confirm(`${bn(un)} টি প্রশ্নের উত্তর দেওয়া হয়নি। সাবমিট করবেন?`)) return;
+    finish();
+  };
+  let lastHtml = '';
   function finish() {
+    if (finished) return;
     finished = true; clearInterval(timerId);
     let correct = 0, wrong = 0, fixed = 0, newWrong = 0;
     const W = getWrong();
     Q.forEach((q, i) => {
       if (ans[i] === undefined) return;
       const key = q.setId + '#' + q.idx;
-      if (ans[i] === q.a) {
-        correct++;
-        if (W[key]) { delete W[key]; fixed++; }          // ঠিক হলে খাতা থেকে বাদ
-      } else {
+      if (ans[i] === q.a) { correct++; if (W[key]) { delete W[key]; fixed++; } }
+      else {
         wrong++;
         if (W[key]) { W[key].times++; W[key].at = Date.now(); }
         else { W[key] = { setId: q.setId, idx: q.idx, times: 1, at: Date.now() }; newWrong++; }
       }
     });
     lsSet(K_WRONG, W); updateWrongBadge();
-    const score = correct - wrong * neg, unans = total - correct - wrong;
-    saveResult({ setId: paper.saveId, title: paper.title, mode, at: Date.now(), correct, wrong, unans, score, full });
-
+    const negMarks = wrong * neg, score = Math.max(0, correct - negMarks), unans = total - correct - wrong;
+    saveResult({ setId: paper.saveId, title: paper.title, mode: 'exam', at: Date.now(), correct, wrong, unans, score, full });
+    // যেগুলো উত্তর দেওয়া হয়নি, সেগুলোর সঠিক উত্তর দেখিয়ে দিন
     Q.forEach((q, i) => {
-      document.querySelectorAll(`input[name=q${i}]`).forEach(r => r.disabled = true);
-      document.querySelectorAll(`#q${i} .opt`).forEach(l => l.classList.add('locked', 'rv'));
-      $(`o${i}_${q.a}`).classList.add('ok');
-      const p = $('p' + i); p.classList.remove('ans');
-      if (ans[i] === undefined) p.classList.add('skip');
-      else if (ans[i] === q.a) p.classList.add('ok');
-      else { $(`o${i}_${ans[i]}`).classList.add('bad'); p.classList.add('bad'); }
-      showExpl(i);
+      document.querySelectorAll(`input[name="xq${i}"]`).forEach(r => r.disabled = true);
+      if (ans[i] === undefined) {
+        $(`xl${i}_${q.a}`).classList.add('xm-ok');
+        $('xp' + i).classList.add('xm-p-skip');
+        if (q.e) { const e = $('xe' + i); e.textContent = '💡 ' + q.e; e.classList.remove('xm-hide'); }
+      }
     });
-    document.querySelectorAll('.clr').forEach(b => b.hidden = true);
-    upd(); applyView();
-
+    $('xmTimer').classList.add('xm-hide');
+    $('xmSubmit').textContent = 'ফলাফল আবার দেখুন';
     const pct = Math.max(0, score / full * 100);
     const grade = pct >= 80 ? '🏆 চমৎকার!' : pct >= 60 ? '👍 ভালো হয়েছে' : pct >= 40 ? '🙂 আরও অনুশীলন দরকার' : '📚 আবার চেষ্টা করুন';
     const nx = paper.meta && !SHARE ? nextSet(setId) : null;
     const wl = paper.meta ? wrongOfSet(setId).length : wrongCount();
     const retry = paper.meta ? `#/exam/${setId}?only=wrong` : '#/retake';
-    $('modalBox').innerHTML = `
-      <h3 style="text-align:center">পরীক্ষার ফলাফল</h3>
-      <div class="score-big">${fmt(score)} <small>/ ${bn(full)}</small></div>
-      <p style="text-align:center">${grade} (${bn(Math.round(pct))}%)</p>
-      <div class="stats">
-        <div class="stat"><b>${bn(correct + wrong)}</b>উত্তর দিয়েছেন</div>
-        <div class="stat g"><b>${bn(correct)}</b>সঠিক</div>
-        <div class="stat r"><b>${bn(wrong)}</b>ভুল (−${fmt(wrong * neg)})</div>
-        <div class="stat y"><b>${bn(unans)}</b>উত্তরহীন</div>
+    lastHtml = `
+      <div class="xm-mtitle">পরীক্ষার ফলাফল</div>
+      <div class="xm-score">${fmt(score)} / ${bn(full)}</div>
+      <p style="text-align:center;margin-bottom:6px">${grade} (${bn(Math.round(pct))}%)</p>
+      <div class="xm-stats">
+        <div class="xm-si"><span>উত্তর প্রদান করেছেন:</span><strong>${bn(correct + wrong)} টি</strong></div>
+        <div class="xm-si"><span>সঠিক উত্তর:</span><strong style="color:#10b981">${bn(correct)} টি (+${fmt(correct)})</strong></div>
+        <div class="xm-si"><span>ভুল উত্তর:</span><strong style="color:#ef4444">${bn(wrong)} টি</strong></div>
+        <div class="xm-si"><span>উত্তরহীন:</span><strong>${bn(unans)} টি</strong></div>
+        <div class="xm-si"><span>কাটা যাওয়া নম্বর:</span><strong style="color:#ef4444">-${fmt(negMarks)}</strong></div>
       </div>
-      ${fixed ? `<p class="note ok">🎉 ${bn(fixed)} টি আগের ভুল এবার ঠিক হয়েছে — ভুলের খাতা থেকে বাদ গেছে।</p>` : ''}
-      ${newWrong ? `<p class="note bad">📝 ${bn(newWrong)} টি নতুন ভুল ভুলের খাতায় জমা হয়েছে।</p>` : ''}
-      <div class="btns" style="justify-content:center;margin-top:12px">
-        ${wl ? `<a class="btn warn" href="${retry}">❌ ভুলগুলো আবার দিন (${bn(wl)})</a>` : ''}
-        <button class="btn ghost sm" id="rv">উত্তর রিভিউ</button>
-        ${paper.meta && !onlyWrong ? `<button class="btn ghost sm" id="again">আবার দিন</button>` : ''}
+      ${fixed ? `<p class="xm-note ok">🎉 ${bn(fixed)} টি আগের ভুল এবার ঠিক হয়েছে — ভুলের খাতা থেকে বাদ গেছে।</p>` : ''}
+      ${newWrong ? `<p class="xm-note bad">📝 ${bn(newWrong)} টি নতুন ভুল ভুলের খাতায় জমা হয়েছে।</p>` : ''}
+      <div class="xm-mbtns">
+        ${wl ? `<a class="btn warn sm" href="${retry}">❌ ভুলগুলো আবার (${bn(wl)})</a>` : ''}
+        ${paper.meta && !onlyWrong ? `<button class="btn ghost sm" type="button" id="xmAgain">আবার দিন</button>` : ''}
         ${nx ? `<a class="btn sm" href="#/exam/${nx.id}">পরের সেট →</a>` : SHARE ? `<a class="btn sm" href="#/share/${SHARE}">শুরুর পাতা</a>` : `<a class="btn sm" href="#/">হোম</a>`}
+        <button class="xm-btn-close" type="button" id="xmClose">বন্ধ করুন</button>
       </div>`;
-    const m = $('modal'); m.hidden = false;
-    const ag = $('again'); if (ag) ag.onclick = () => route();
-    $('rv').onclick = () => { m.hidden = true; window.scrollTo({ top: 0, behavior: 'smooth' }); };
-    m.onclick = e => { if (e.target === m) m.hidden = true; };
+    showResult();
+  }
+  function showResult() {
+    $('xmModalBox').innerHTML = lastHtml;
+    $('xmModal').style.display = 'flex';
+    $('xmClose').onclick = () => { $('xmModal').style.display = 'none'; };
+    const ag = $('xmAgain'); if (ag) ag.onclick = () => { clearInterval(timerId); viewExam(setId, 'exam', onlyWrong, opts); window.scrollTo(0, 0); };
+    $('xmModal').onclick = e => { if (e.target === $('xmModal')) $('xmModal').style.display = 'none'; };
   }
 
-  applyView();
+  switchMode(cur);
+  window.scrollTo(0, 0);
 }

@@ -32,6 +32,7 @@ PB.files = [
   "exam-batch-b52-02.js",
   "exam-batch-b52-03.js",
   "exam-batch-b52-04.js",
+  "exam-batch-b52-05.js",
   "friends-01.js",
   "friends.js",
   "grade-11-20.js",
@@ -52,6 +53,7 @@ PB.files = [
 ];
 
 PB.site = {
+  brand: "REZA'S JOB CARE",   // পরীক্ষার পাতার উপরের বড় নাম
   title: "প্রশ্নভান্ডার",
   tagline: "কালেকশন খুলুন → সেট বেছে নিন → পরীক্ষা দিন, সাথে সাথে স্কোর দেখুন।"
 };
